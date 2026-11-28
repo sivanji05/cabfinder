@@ -89,7 +89,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         {/* Zone 3: WhatsApp Support & User Controls */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <a
-            href="https://wa.me/?text=Hi%20CabFinder%20Team,%20I%20need%20assistance%20with%20cab%20directory"
+            href="https://chat.whatsapp.com/DrKsKq53mDOI89o4w1fsfj?s=cl&p=a&iam=2"
             target="_blank"
             rel="noopener noreferrer"
             title="Chat on WhatsApp"
