@@ -5,9 +5,9 @@ export const Footer: React.FC = () => {
     <footer className="mt-auto py-2.5 sm:py-4 px-3 border-t border-slate-200/80 bg-white/80 text-center text-xs text-slate-500">
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
         <span>
-          Application developed by a{' '}
+        Developed by {' '}
           <span className="font-semibold text-slate-900 tracking-wide">
-            fellow colleague
+            Sivanji Nooli
           </span>
         </span>
         <span className="hidden sm:inline text-slate-300">·</span>
