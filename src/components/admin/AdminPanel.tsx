@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import {
+import React, { useState, useEffect } from 'react';import {
   ShieldCheck,
   Check,
   X,
@@ -12,7 +11,8 @@ import {
   ChevronRight,
   Clock,
   Phone,
-  Layers
+  Layers,
+  Users
 } from 'lucide-react';
 import { UnapprovedCab, FinalCab } from '../../types';
 import {
@@ -21,15 +21,18 @@ import {
   rejectBatchRequests,
   getAllFinalCabs,
   deleteFinalCab,
-  addDirectFinalCab
+  addDirectFinalCab,
+  getRegisteredUsers,
+  getUserStats
 } from '../../services/supabase';
+import type { RegisteredUser } from '../../services/supabase';
 
 interface AdminPanelProps {
   onShowToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
-  const [activeTab, setActiveTab] = useState<'pending' | 'fleet'>('pending');
+  const [activeTab, setActiveTab] = useState<'pending' | 'fleet' | 'users'>('pending');
 
   // Pending Requests State
   const [pendingRequests, setPendingRequests] = useState<UnapprovedCab[]>([]);
@@ -45,6 +48,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
   const [fleetPage, setFleetPage] = useState(1);
   const [fleetSearch, setFleetSearch] = useState('');
   const [loadingFleet, setLoadingFleet] = useState(false);
+
+  // Registered Users State (read-only)
+  const [usersList, setUsersList] = useState<RegisteredUser[]>([]);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersSearch, setUsersSearch] = useState('');
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userStats, setUserStats] = useState({ total: 0, admins: 0, newThisWeek: 0 });
 
   // Direct Add Modal in Fleet tab
   const [showDirectAdd, setShowDirectAdd] = useState(false);
@@ -89,10 +100,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
     }
   };
 
+  // Load Registered Users
+  const loadUsers = async (page: number = usersPage, search: string = usersSearch) => {
+    setLoadingUsers(true);
+    try {
+      const res = await getRegisteredUsers(page, PAGE_SIZE, search);
+      if (res.error) {
+        onShowToast(res.error, 'error');
+      }
+      setUsersList(res.data);
+      setUsersTotal(res.totalCount);
+    } catch {
+      onShowToast('Failed to load registered users', 'error');
+    } finally {
+      setLoadingUsers(false);
+    }
+  };
+
+  const loadUserStats = async () => {
+    try {
+      setUserStats(await getUserStats());
+    } catch {
+      // stats are optional; ignore
+    }
+  };
+
+  // Users tab: loads when opened, on page change, and (debounced 300ms) while typing in search
+  useEffect(() => {
+    if (activeTab !== 'users') return;
+    const t = setTimeout(() => loadUsers(usersPage, usersSearch), usersSearch ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [activeTab, usersPage, usersSearch]);
+
   // Fetch both pending and active fleet counts on initial mount so tab badges are always accurate
   useEffect(() => {
     loadPending(1);
     loadFleet(1, '');
+    loadUserStats();
   }, []);
 
   useEffect(() => {
@@ -264,6 +308,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
 
   const pendingTotalPages = Math.max(1, Math.ceil(pendingTotal / PAGE_SIZE));
   const fleetTotalPages = Math.max(1, Math.ceil(fleetTotal / PAGE_SIZE));
+  const usersTotalPages = Math.max(1, Math.ceil(usersTotal / PAGE_SIZE));
 
   return (
     <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-6">
@@ -289,7 +334,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
         </div>
 
         {/* Tab Controls — Full width 2-column grid on mobile */}
-        <div className="grid grid-cols-2 sm:flex p-1 bg-slate-100 rounded-xl w-full lg:w-auto gap-1">
+        <div className="grid grid-cols-3 sm:flex p-1 bg-slate-100 rounded-xl w-full lg:w-auto gap-1">
           <button
             type="button"
             onClick={() => setActiveTab('pending')}
@@ -321,6 +366,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
             <span className="hidden sm:inline">Active Fleet Database</span>
             <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-mono tabular-nums">
               {fleetTotal}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('users')}
+            className={`min-h-[44px] px-3 sm:px-4 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+              activeTab === 'users'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="sm:hidden">Users</span>
+            <span className="hidden sm:inline">Registered Users</span>
+            <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-mono tabular-nums">
+              {userStats.total}
             </span>
           </button>
         </div>
@@ -839,6 +901,142 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
                   onClick={() => setFleetPage(p => Math.min(fleetTotalPages, p + 1))}
                   disabled={fleetPage >= fleetTotalPages}
                   aria-label="Next fleet page"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-30 disabled:pointer-events-none"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: REGISTERED USERS (read-only) */}
+      {activeTab === 'users' && (
+        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+          {/* Summary cards */}
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3 p-3.5 sm:p-5 border-b border-slate-100">
+            {[
+              { label: 'Total users', value: userStats.total },
+              { label: 'Admins', value: userStats.admins },
+              { label: 'New this week', value: userStats.newThisWeek }
+            ].map(card => (
+              <div key={card.label} className="rounded-xl bg-slate-50 px-3 py-2.5 sm:px-4 sm:py-3">
+                <p className="text-[11px] sm:text-xs text-slate-500">{card.label}</p>
+                <p className="text-xl sm:text-2xl font-semibold text-slate-900 tabular-nums">{card.value}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Search */}
+          <div className="p-3.5 sm:p-5 border-b border-slate-100 bg-slate-50/50">
+            <div className="relative w-full sm:max-w-sm">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                inputMode="search"
+                enterKeyHint="search"
+                placeholder="Search by Employee ID or email..."
+                value={usersSearch}
+                onChange={e => {
+                  setUsersSearch(e.target.value);
+                  setUsersPage(1);
+                }}
+                className="w-full min-h-[46px] pl-10 pr-3 py-2 text-base sm:text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
+          {loadingUsers && usersList.length === 0 ? (
+            <div className="py-14 text-center text-sm text-slate-500">Loading users...</div>
+          ) : usersList.length === 0 ? (
+            <div className="py-14 text-center text-sm text-slate-500">
+              {usersSearch ? 'No users match your search.' : 'No registered users yet.'}
+            </div>
+          ) : (
+            <>
+              {/* Desktop table (md and up) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500 border-b border-slate-100">
+                      <th className="px-5 py-3 font-semibold">Employee ID</th>
+                      <th className="px-3 py-3 font-semibold">Email</th>
+                      <th className="px-3 py-3 font-semibold">Role</th>
+                      <th className="px-5 py-3 font-semibold">Registered</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {usersList.map(u => (
+                      <tr key={u.id} className="hover:bg-slate-50/60">
+                        <td className="px-5 py-3 font-mono text-slate-900">{u.employee_id || '—'}</td>
+                        <td className="px-3 py-3 text-slate-700">{u.personal_email}</td>
+                        <td className="px-3 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                              u.role === 'admin' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {u.role === 'admin' ? 'Admin' : 'Employee'}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3 text-slate-500 tabular-nums">
+                          {new Date(u.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile cards (< 768px) */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {usersList.map(u => (
+                  <div key={u.id} className="p-3.5 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-mono text-sm text-slate-900">{u.employee_id || '—'}</p>
+                      <p className="text-xs text-slate-600 break-all">{u.personal_email}</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                        {new Date(u.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                        u.role === 'admin' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {u.role === 'admin' ? 'Admin' : 'Employee'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* Users pagination */}
+          {usersTotal > 0 && (
+            <div className="p-3.5 sm:p-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 bg-slate-50/30">
+              <div className="tabular-nums text-center sm:text-left">
+                Showing {(usersPage - 1) * PAGE_SIZE + 1}–{Math.min(usersPage * PAGE_SIZE, usersTotal)} of {usersTotal} users
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUsersPage(p => Math.max(1, p - 1))}
+                  disabled={usersPage === 1}
+                  aria-label="Previous users page"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-30 disabled:pointer-events-none"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-2 font-medium tabular-nums whitespace-nowrap">
+                  Page {usersPage} / {usersTotalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setUsersPage(p => Math.min(usersTotalPages, p + 1))}
+                  disabled={usersPage >= usersTotalPages}
+                  aria-label="Next users page"
                   className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-30 disabled:pointer-events-none"
                 >
                   <ChevronRight className="w-4 h-4" />

@@ -69,7 +69,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
             onShowToast('Account registered! Please verify email or sign in.', 'info');
           } else {
             setRegisteredNotice(
-              `Registration successful for Employee #${profile.employee_id}! You can now sign in using your Email or Employee ID (${profile.employee_id}).`
+              `Registration successful for Employee #${profile.employee_id}! Please sign in with your password to continue.`
             );
             onShowToast('Registration successful! Please sign in with your password to continue.', 'success');
           }
@@ -301,7 +301,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
 
           {/* Switch between Sign In and Register */}
           <p className="text-center text-sm text-slate-600">
-            {mode === 'login' ? "Don't have an account?" : 'Already have an account?'}{' '}
+            {mode === 'login' ? "Don't have an account? " : 'Already have an account?'}{' '}
             <button
               type="button"
               onClick={() => {

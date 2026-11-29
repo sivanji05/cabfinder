@@ -22,6 +22,7 @@ export const SearchDashboard: React.FC<SearchDashboardProps> = ({
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
 
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const latestTermRef = useRef(''); // the term the user currently wants results for
 
   const saveRecentSearch = (term: string) => {
     if (!term || term.length < 4) return;
@@ -31,50 +32,53 @@ export const SearchDashboard: React.FC<SearchDashboardProps> = ({
     });
   };
 
+  // Database is queried ONLY for a complete 4-digit cab number.
   const executeSearch = async (term: string) => {
     const clean = term.replace(/\D/g, '').slice(0, 4);
-    if (!clean) {
+    if (clean.length !== 4) {
       setResults([]);
       setHasSearched(false);
       setLoading(false);
       return;
     }
 
+    latestTermRef.current = clean;
     setLoading(true);
     setHasSearched(true);
     try {
       const found = await searchFinalCabs(clean);
+      if (latestTermRef.current !== clean) return; // user already typed something else
       setResults(found);
-      if (clean.length === 4 && found.length > 0) {
+      if (found.length > 0) {
         saveRecentSearch(clean);
       }
     } catch (err: any) {
+      if (latestTermRef.current !== clean) return;
       setResults([]);
       onShowToast(err?.message || 'Error searching cabs from database', 'error');
     } finally {
-      setLoading(false);
+      if (latestTermRef.current === clean) setLoading(false);
     }
   };
 
-  // 300ms debounce
+  // Search fires once, as soon as the 4th digit is entered (no calls for 1-3 digits)
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/\D/g, '').slice(0, 4);
     setSearchTerm(val);
+    latestTermRef.current = val;
 
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
 
-    if (!val) {
+    if (val.length < 4) {
       setResults([]);
       setHasSearched(false);
+      setLoading(false);
       return;
     }
 
-    setLoading(true);
-    debounceTimerRef.current = setTimeout(() => {
-      executeSearch(val);
-    }, 300);
+    executeSearch(val);
   };
 
   // Quick chip click
@@ -105,7 +109,7 @@ export const SearchDashboard: React.FC<SearchDashboardProps> = ({
             Find Cab Driver in Seconds
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-1 sm:mt-1.5 leading-relaxed">
-            Enter the last 4 digits of the cab number (e.g. 5553) to call the assigned driver in one tap.
+            Enter the last 4 digits of the cab number to call the assigned driver in one tap.
           </p>
         </div>
 
@@ -124,7 +128,7 @@ export const SearchDashboard: React.FC<SearchDashboardProps> = ({
             maxLength={4}
             value={searchTerm}
             onChange={handleInputChange}
-            placeholder="4-digit cab no (e.g. 5553)"
+            placeholder="4-digit cab no (e.g. 3545)"
             className="w-full min-h-[54px] pl-11 sm:pl-14 pr-14 py-3.5 sm:py-5 text-lg sm:text-xl font-bold font-sans tabular-nums tracking-wider rounded-2xl border-2 border-slate-200 bg-slate-50/50 hover:bg-white focus:bg-white focus:border-emerald-600 focus:outline-none transition-all placeholder:font-sans placeholder:text-sm sm:placeholder:text-base placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400"
           />
 
