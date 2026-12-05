@@ -175,7 +175,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                   required
                   placeholder={
                     mode === 'login'
-                      ? '10245678 or name@gmail.com'
+                      ? '20400678'
                       : 'name@gmail.com'
                   }
                   value={email}
