@@ -7,6 +7,7 @@ import {
 import { UserProfile } from '../../types';
 import { CabFinderLogo } from '../common/CabFinderLogo';
 import { IdBadgeIcon } from '../common/IdBadgeIcon';
+import { ForgotPasswordModal } from './ForgotPasswordModal';
 
 interface AuthPageProps {
   onAuthSuccess: (profile: UserProfile, needsEmployeeId?: boolean) => void;
@@ -18,6 +19,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
   const [employeeId, setEmployeeId] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -69,7 +71,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
             onShowToast('Account registered! Please verify email or sign in.', 'info');
           } else {
             setRegisteredNotice(
-              `Registration successful for Employee #${profile.employee_id}! Please sign in with your password to continue.`
+              `Registration successful for Employee #${profile.employee_id}! You can now sign in using your Email or Employee ID (${profile.employee_id}).`
             );
             onShowToast('Registration successful! Please sign in with your password to continue.', 'success');
           }
@@ -108,7 +110,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
           CabFinder
         </h1>
         <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-xs sm:max-w-none mx-auto">
-          Find your cab in seconds
+          Enterprise Cab & Driver Directory for instant 4-digit lookup
         </p>
       </div>
 
@@ -117,12 +119,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
         <div className="bg-white py-6 px-4 sm:py-8 sm:px-10 rounded-2xl border border-slate-200 shadow-sm space-y-5 sm:space-y-6">
           {/* Heading (changes with the mode) */}
           <div className="text-center">
-            <h2 className="text-lg sm:text-xl font-bold text-slate-700">
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900">
               {mode === 'login' ? 'Sign in to your account' : 'Create your account'}
             </h2>
             <p className="mt-1 text-xs sm:text-sm text-slate-500">
               {mode === 'login'
-                ? ''
+                ? 'Use your 8-digit Employee ID or registered email.'
                 : 'Register with your Employee ID and personal Gmail.'}
             </p>
           </div>
@@ -173,7 +175,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                   required
                   placeholder={
                     mode === 'login'
-                      ? '10245678'
+                      ? '10245678 or name@gmail.com'
                       : 'name@gmail.com'
                   }
                   value={email}
@@ -188,7 +190,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                 <div className="flex items-start gap-1.5 text-[11px] text-slate-500 mt-1.5">
                   <IdBadgeIcon className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                   <span>
-                    Enter your <span className="font-semibold text-slate-700">8-digit Employee ID</span> or registered <span className="font-semibold text-slate-700">Email</span>.
+                    Sign in using your <span className="font-semibold text-slate-700">8-digit Employee ID</span> or registered <span className="font-semibold text-slate-700">@gmail.com</span>.
                   </span>
                 </div>
               ) : (
@@ -252,6 +254,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                     {password.length >= 8 ? '✓ Valid (≥8)' : `${password.length}/8 min`}
                   </span>
                 )}
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowForgot(true)}
+                    className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline underline-offset-2"
+                  >
+                    Forgot password?
+                  </button>
+                )}
               </div>
               <div className="relative">
                 <Lock
@@ -299,9 +310,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
             </button>
           </form>
 
+          {showForgot && (
+            <ForgotPasswordModal onClose={() => setShowForgot(false)} onShowToast={onShowToast} />
+          )}
+
           {/* Switch between Sign In and Register */}
           <p className="text-center text-sm text-slate-600">
-            {mode === 'login' ? "Don't have an account? " : 'Already have an account?'}{' '}
+            {mode === 'login' ? "Don't have an account?" : 'Already have an account?'}{' '}
             <button
               type="button"
               onClick={() => {
