@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';import {
+import React, { useState, useEffect } from 'react';
+import {
   ShieldCheck,
   Check,
   X,
@@ -12,7 +13,8 @@ import React, { useState, useEffect } from 'react';import {
   Clock,
   Phone,
   Layers,
-  Users
+  Users,
+  KeyRound
 } from 'lucide-react';
 import { UnapprovedCab, FinalCab } from '../../types';
 import {
@@ -23,8 +25,10 @@ import {
   deleteFinalCab,
   addDirectFinalCab,
   getRegisteredUsers,
-  getUserStats
+  getUserStats,
+  getResetPendingCount
 } from '../../services/supabase';
+import { PasswordResetTab } from './PasswordResetTab';
 import type { RegisteredUser } from '../../services/supabase';
 
 interface AdminPanelProps {
@@ -32,7 +36,7 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
-  const [activeTab, setActiveTab] = useState<'pending' | 'fleet' | 'users'>('pending');
+  const [activeTab, setActiveTab] = useState<'pending' | 'fleet' | 'users' | 'resets'>('pending');
 
   // Pending Requests State
   const [pendingRequests, setPendingRequests] = useState<UnapprovedCab[]>([]);
@@ -48,6 +52,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
   const [fleetPage, setFleetPage] = useState(1);
   const [fleetSearch, setFleetSearch] = useState('');
   const [loadingFleet, setLoadingFleet] = useState(false);
+
+  // Password reset requests (pending count for the tab badge)
+  const [resetCount, setResetCount] = useState(0);
 
   // Registered Users State (read-only)
   const [usersList, setUsersList] = useState<RegisteredUser[]>([]);
@@ -137,6 +144,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
     loadPending(1);
     loadFleet(1, '');
     loadUserStats();
+    getResetPendingCount().then(setResetCount).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -334,7 +342,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
         </div>
 
         {/* Tab Controls — Full width 2-column grid on mobile */}
-        <div className="grid grid-cols-3 sm:flex p-1 bg-slate-100 rounded-xl w-full lg:w-auto gap-1">
+        <div className="grid grid-cols-2 sm:flex p-1 bg-slate-100 rounded-xl w-full lg:w-auto gap-1">
           <button
             type="button"
             onClick={() => setActiveTab('pending')}
@@ -383,6 +391,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
             <span className="hidden sm:inline">Registered Users</span>
             <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-mono tabular-nums">
               {userStats.total}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('resets')}
+            className={`min-h-[44px] px-3 sm:px-4 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+              activeTab === 'resets'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="sm:hidden">Resets</span>
+            <span className="hidden sm:inline">Reset Requests</span>
+            <span
+              className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                resetCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+              }`}
+            >
+              {resetCount}
             </span>
           </button>
         </div>
@@ -1045,6 +1074,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 4: PASSWORD RESET REQUESTS */}
+      {activeTab === 'resets' && (
+        <PasswordResetTab onShowToast={onShowToast} onCountChange={setResetCount} />
       )}
 
       {/* Direct Add Modal — Compact Centered & Scrollable */}
