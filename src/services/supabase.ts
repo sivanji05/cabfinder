@@ -769,23 +769,37 @@ export interface PasswordResetRequest {
   completed_at: string | null;
 }
 
-/** Employee side (works before login). */
+export type PasswordResetSubmitStatus = 'submitted' | 'already_pending' | 'not_found';
+
+/**
+ * Employee side (works before login).
+ * 'not_found'       -> no account with this Employee ID + email (the user must register first)
+ * 'already_pending' -> the same request is already waiting for the admin
+ * 'submitted'       -> new request created for the admin
+ */
 export async function submitPasswordResetRequest(
   employeeId: string,
   email: string
-): Promise<{ error: string | null }> {
+): Promise<{ status: PasswordResetSubmitStatus | null; error: string | null }> {
   if (!supabase) {
-    return { error: 'Database not connected. Please configure Supabase credentials.' };
+    return { status: null, error: 'Database not connected. Please configure Supabase credentials.' };
   }
   try {
-    const { error } = await supabase.rpc('request_password_reset', {
+    const { data, error } = await supabase.rpc('request_password_reset', {
       p_employee_id: employeeId.trim(),
       p_email: email.trim().toLowerCase()
     });
-    if (error) return { error: error.message };
-    return { error: null };
+    if (error) return { status: null, error: error.message };
+    const status = String(data) as PasswordResetSubmitStatus;
+    if (status !== 'submitted' && status !== 'already_pending' && status !== 'not_found') {
+      return {
+        status: null,
+        error: 'Unexpected response. Please run the latest SQL (forgot_password_patch.sql) in Supabase.'
+      };
+    }
+    return { status, error: null };
   } catch (e: any) {
-    return { error: e.message || 'Could not send the request. Please try again.' };
+    return { status: null, error: e.message || 'Could not send the request. Please try again.' };
   }
 }
 
@@ -1216,8 +1230,9 @@ CREATE TRIGGER on_auth_user_created
 
 -- ==============================================================
 -- 6. PASSWORD RESET REQUESTS (temporary flow, separate table)
--- Employee submits Employee ID + email; admin verifies, deletes the account
--- (Edge Function admin-delete-user) and the employee registers again.
+-- Employee submits Employee ID + email; if an account matches, the admin verifies,
+-- deletes it (Edge Function admin-delete-user) and the employee registers again.
+-- If no account matches, the form tells the employee to register first.
 -- ==============================================================
 CREATE TABLE IF NOT EXISTS public.password_reset_requests (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -1229,6 +1244,17 @@ CREATE TABLE IF NOT EXISTS public.password_reset_requests (
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
   completed_at TIMESTAMP WITH TIME ZONE
 );
+
+-- anti-spam log for the "Forgot password?" form (one row per attempt; no policies = not reachable from the API)
+CREATE TABLE IF NOT EXISTS public.password_reset_attempts (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ip TEXT NOT NULL,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pwreset_attempts_ip_time
+  ON public.password_reset_attempts (ip, created_at DESC);
+ALTER TABLE public.password_reset_attempts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.password_reset_attempts FROM anon, authenticated;
 
 -- only one pending request per Employee ID + email
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pwreset_one_pending
@@ -1256,36 +1282,53 @@ CREATE POLICY "Admins update password reset requests"
 REVOKE ALL ON public.password_reset_requests FROM anon, authenticated;
 GRANT SELECT, UPDATE ON public.password_reset_requests TO authenticated;
 
--- Public function used by the "Forgot password?" form (works before login)
-CREATE OR REPLACE FUNCTION public.request_password_reset(p_employee_id TEXT, p_email TEXT)
-RETURNS VOID
+-- Public function used by the "Forgot password?" form (works before login).
+-- Returns: 'not_found' (no account with this Employee ID + email -> user must register first),
+--          'already_pending' (same request is already waiting for the admin),
+--          'submitted' (new request created for the admin).
+DROP FUNCTION IF EXISTS public.request_password_reset(TEXT, TEXT);
+CREATE FUNCTION public.request_password_reset(p_employee_id TEXT, p_email TEXT)
+RETURNS TEXT
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE
   v_emp   TEXT := trim(coalesce(p_employee_id, ''));
   v_email TEXT := lower(trim(coalesce(p_email, '')));
   v_ip    TEXT := coalesce(current_setting('request.headers', true)::json->>'x-forwarded-for', 'unknown');
   v_count INT;
-  v_match BOOLEAN;
+  v_rows  INT;
 BEGIN
   IF v_emp !~ '^[0-9]{8}$' OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+$' THEN
     RAISE EXCEPTION 'Please enter a valid 8-digit Employee ID and email.';
   END IF;
 
-  -- anti-spam: max 5 requests per hour per IP
-  SELECT count(*) INTO v_count FROM public.password_reset_requests
-   WHERE requester_ip = v_ip AND created_at > now() - interval '1 hour';
-  IF v_count >= 5 THEN
-    RAISE EXCEPTION 'Too many requests. Please try again later.';
+  -- anti-spam: max 10 attempts per hour per IP (counts every attempt, found or not)
+  SELECT count(*) INTO v_count FROM public.password_reset_attempts
+   WHERE ip = v_ip AND created_at > now() - interval '1 hour';
+  IF v_count >= 10 THEN
+    RAISE EXCEPTION 'Too many attempts. Please try again later.';
+  END IF;
+  INSERT INTO public.password_reset_attempts (ip) VALUES (v_ip);
+  IF random() < 0.02 THEN
+    DELETE FROM public.password_reset_attempts WHERE created_at < now() - interval '1 day';
   END IF;
 
-  SELECT EXISTS (
+  -- no matching account -> nothing is sent to the admin
+  IF NOT EXISTS (
     SELECT 1 FROM public.profiles
      WHERE employee_id = v_emp AND lower(personal_email) = v_email
-  ) INTO v_match;
+  ) THEN
+    RETURN 'not_found';
+  END IF;
 
   INSERT INTO public.password_reset_requests (employee_id, personal_email, matched, requester_ip)
-  VALUES (v_emp, v_email, v_match, v_ip)
+  VALUES (v_emp, v_email, true, v_ip)
   ON CONFLICT (employee_id, lower(personal_email)) WHERE status = 'pending' DO NOTHING;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+  IF v_rows = 0 THEN
+    RETURN 'already_pending';
+  END IF;
+  RETURN 'submitted';
 END;
 $$;
 
