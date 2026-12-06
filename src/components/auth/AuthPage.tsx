@@ -110,7 +110,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
           CabFinder
         </h1>
         <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-xs sm:max-w-none mx-auto">
-          Enterprise Cab & Driver Directory for instant 4-digit lookup
+          Driver Directory for instant 4-digit lookup
         </p>
       </div>
 
@@ -224,7 +224,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                     autoComplete="off"
                     enterKeyHint="next"
                     required
-                    placeholder="10245678"
+                    placeholder="20400678"
                     value={employeeId}
                     onChange={e => {
                       const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 8);
@@ -311,7 +311,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
           </form>
 
           {showForgot && (
-            <ForgotPasswordModal onClose={() => setShowForgot(false)} onShowToast={onShowToast} />
+            <ForgotPasswordModal
+              onClose={() => setShowForgot(false)}
+              onShowToast={onShowToast}
+              onGoToRegister={() => {
+                setShowForgot(false);
+                setMode('signup');
+                setErrorMsg('');
+                setRegisteredNotice('');
+                setEmail('');
+                setEmployeeId('');
+                setPassword('');
+                setShowPassword(false);
+              }}
+            />
           )}
 
           {/* Switch between Sign In and Register */}

@@ -1,17 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { X, Mail, User, KeyRound, CheckCircle2, Loader2 } from 'lucide-react';
+import { X, Mail, User, KeyRound, CheckCircle2, Loader2, AlertTriangle } from 'lucide-react';
 import { submitPasswordResetRequest } from '../../services/supabase';
 
 interface ForgotPasswordModalProps {
   onClose: () => void;
   onShowToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+  /** Called when the employee is not found and taps "Register now". */
+  onGoToRegister?: () => void;
 }
 
-export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClose, onShowToast }) => {
+export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClose, onShowToast, onGoToRegister }) => {
   const [employeeId, setEmployeeId] = useState('');
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<'submitted' | 'already_pending' | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -25,6 +28,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotFound(false);
 
     const cleanEmail = email.trim().toLowerCase();
     if (!/^\d{8}$/.test(employeeId)) {
@@ -37,7 +41,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
     }
 
     setLoading(true);
-    const { error: err } = await submitPasswordResetRequest(employeeId, cleanEmail);
+    const { status, error: err } = await submitPasswordResetRequest(employeeId, cleanEmail);
     setLoading(false);
 
     if (err) {
@@ -45,7 +49,11 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
       onShowToast(err, 'error');
       return;
     }
-    setDone(true);
+    if (status === 'not_found') {
+      setNotFound(true);
+      return;
+    }
+    setDone(status === 'already_pending' ? 'already_pending' : 'submitted');
   };
 
   return (
@@ -80,10 +88,13 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
         {done ? (
           <div className="text-center py-2">
             <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto mb-3" />
-            <p className="text-sm font-semibold text-slate-900">Request submitted</p>
+            <p className="text-sm font-semibold text-slate-900">
+              {done === 'already_pending' ? 'Request already sent' : 'Request submitted'}
+            </p>
             <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-              Your admin will verify it. Once the admin has completed your request, clear your browser&apos;s cookies
-              (site data) and register again with the same Employee ID and email.
+              {done === 'already_pending' ? 'Your earlier request is still waiting for the admin. ' : 'Your admin will verify it. '}
+              Once the admin has completed your request, clear your browser&apos;s cookies (site data) and register
+              again with the same Employee ID and email.
             </p>
             <button
               type="button"
@@ -115,6 +126,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
                   onChange={e => {
                     setEmployeeId(e.target.value.replace(/\D/g, '').slice(0, 8));
                     setError('');
+                    setNotFound(false);
                   }}
                   className="w-full min-h-[46px] pl-10 pr-3 py-2.5 text-base sm:text-sm font-mono rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
                 />
@@ -137,11 +149,32 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ onClos
                   onChange={e => {
                     setEmail(e.target.value);
                     setError('');
+                    setNotFound(false);
                   }}
                   className="w-full min-h-[46px] pl-10 pr-3 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
                 />
               </div>
             </div>
+
+            {notFound && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> Employee not found
+                </p>
+                <p className="text-xs text-amber-800/90 mt-1 leading-relaxed">
+                  No account matches this Employee ID and email. Check the details, or register first.
+                </p>
+                {onGoToRegister && (
+                  <button
+                    type="button"
+                    onClick={onGoToRegister}
+                    className="mt-2 text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline underline-offset-2"
+                  >
+                    Register now
+                  </button>
+                )}
+              </div>
+            )}
 
             {error && (
               <p className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</p>
