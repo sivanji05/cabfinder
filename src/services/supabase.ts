@@ -13,10 +13,52 @@ const getStoredConfig = () => {
 
 let { url: supabaseUrl, key: supabaseAnonKey } = getStoredConfig();
 
+// ------------------------------------------------------------------
+// Email links (verify email / reset password) open the app with tokens in the URL.
+// Read what kind of link it was BEFORE the Supabase client processes (and clears) the URL.
+// ------------------------------------------------------------------
+export interface AuthLinkInfo {
+  type: string | null; // 'signup' | 'recovery' | ... (null when the link format has no type, e.g. ?code=...)
+  error: string | null; // human readable error, e.g. expired link
+  hasAuthParams: boolean; // the page was opened from an email link (tokens or ?code in the URL)
+}
+
+const readAuthLink = (): AuthLinkInfo => {
+  if (typeof window === 'undefined') return { type: null, error: null, hasAuthParams: false };
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const query = new URLSearchParams(window.location.search);
+  const type = params.get('type') || query.get('type');
+  const rawError = params.get('error_description') || query.get('error_description');
+  const errorCode = params.get('error_code') || query.get('error_code');
+  let error: string | null = null;
+  if (rawError || errorCode) {
+    error =
+      errorCode === 'otp_expired' || /expired|invalid/i.test(rawError || '')
+        ? 'This email link is invalid or has expired.'
+        : (rawError || 'This email link could not be used.').replace(/\+/g, ' ');
+  }
+  const allParams = window.location.search.replace(/^\?/, '') + '&' + window.location.hash.replace(/^#/, '');
+  const hasAuthParams = /(^|&)(access_token|refresh_token|code|token_hash)=/.test(allParams);
+  return { type, error, hasAuthParams };
+};
+
+export const AUTH_LINK: AuthLinkInfo = readAuthLink();
+if (typeof window !== 'undefined' && (AUTH_LINK.type || AUTH_LINK.hasAuthParams || AUTH_LINK.error)) {
+  // helps to debug email links (no tokens are logged)
+  console.info('[CabFinder] opened from an email link:', {
+    type: AUTH_LINK.type,
+    hasAuthParams: AUTH_LINK.hasAuthParams,
+    error: AUTH_LINK.error
+  });
+}
+
 export let supabase: SupabaseClient | null = null;
 if (supabaseUrl && supabaseAnonKey && supabaseUrl.startsWith('http')) {
   try {
-    supabase = createClient(supabaseUrl, supabaseAnonKey);
+    // 'implicit' flow: email links also work when opened in a different browser/app than the one used to request them
+    supabase = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { flowType: 'implicit', detectSessionInUrl: true, persistSession: true, autoRefreshToken: true }
+    });
   } catch (err) {
     console.warn('Invalid Supabase configuration provided:', err);
     supabase = null;
@@ -108,6 +150,9 @@ export async function fetchCurrentUser(): Promise<UserProfile | null> {
 // AUTHENTICATION SERVICES (STRICT & SECURE)
 // ==========================================
 
+export const EMAIL_NOT_VERIFIED_MESSAGE =
+  'Please verify your email first. Open the verification link we sent to your Gmail (check Spam too).';
+
 /**
  * Sign In with Email or Employee ID and Password.
  * Queries Supabase Auth and validates role directly from public.profiles table.
@@ -151,6 +196,11 @@ export async function signInDirect(
           return { profile: fnData.profile, error: null };
         }
 
+        // Email not verified yet
+        if (fnErr && (fnErr as any)?.context?.status === 403) {
+          return { profile: null, error: EMAIL_NOT_VERIFIED_MESSAGE };
+        }
+
         // If Edge Function explicitly returned 400/401 invalid credentials
         if (fnErr && (fnErr as any)?.context?.status === 401) {
           return {
@@ -175,6 +225,9 @@ export async function signInDirect(
     });
 
     if (error) {
+      if (/email not confirmed/i.test(error.message)) {
+        return { profile: null, error: EMAIL_NOT_VERIFIED_MESSAGE };
+      }
       return { profile: null, error: error.message };
     }
 
@@ -248,7 +301,7 @@ export async function signUpDirect(
   if (!/^\d{8}$/.test(cleanEmpId)) {
     return {
       profile: null,
-      error: 'Invalid Employee ID: Must be exactly 8 numeric digits (e.g., 10245678).'
+      error: 'Invalid Employee ID: Must be exactly 8 numeric digits (e.g., 20400678).'
     };
   }
 
@@ -267,12 +320,19 @@ export async function signUpDirect(
     };
   }
 
+  // The same email registered a moment ago and is still unverified: do not send another mail yet
+  const wait = await getEmailCooldown(cleanEmail, 'verify');
+  if (wait > 0) {
+    return { profile: null, error: verificationCooldownMessage(cleanEmail, wait) };
+  }
+
   registrationInProgress = true;
   try {
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
       options: {
+        emailRedirectTo: window.location.origin,
         data: {
           employee_id: cleanEmpId,
           role: 'employee'
@@ -309,6 +369,15 @@ export async function signUpDirect(
         };
       }
       return { profile: null, error: errMsg };
+    }
+
+    // With "Confirm email" ON, Supabase does not return an error for an existing email;
+    // it returns a user with no identities instead.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        profile: null,
+        error: 'An account with this email is already registered. Please sign in (or use "Forgot password?").'
+      };
     }
 
     if (data.user) {
@@ -693,11 +762,12 @@ export interface RegisteredUser {
   employee_id: string | null;
   role: 'employee' | 'admin';
   created_at: string;
+  email_verified: boolean;
 }
 
 /**
- * Admin-only list of registered users with search + pagination.
- * RLS ("Profiles viewable by owner or admin") already limits non-admins to their own row.
+ * Admin-only list of registered users with search + pagination and the email-verified flag.
+ * Uses the admin-only SQL function public.admin_list_users (checks is_admin() inside).
  */
 export async function getRegisteredUsers(
   page: number = 1,
@@ -709,48 +779,162 @@ export async function getRegisteredUsers(
   }
 
   try {
-    const from = (page - 1) * pageSize;
-    const to = page * pageSize - 1;
-
-    let q = supabase
-      .from('profiles')
-      .select('id, personal_email, employee_id, role, created_at', { count: 'exact' })
-      .order('created_at', { ascending: false });
-
-    // strip characters that have a special meaning inside a PostgREST filter
-    const clean = searchQuery.trim().replace(/[,()%*\\]/g, '');
-    if (clean) {
-      q = q.or(`employee_id.ilike.%${clean}%,personal_email.ilike.%${clean}%`);
-    }
-
-    const { data, count, error } = await q.range(from, to);
+    const { data, error } = await supabase.rpc('admin_list_users', {
+      p_page: page,
+      p_page_size: pageSize,
+      p_search: searchQuery.trim()
+    });
     if (error) {
       return { data: [], totalCount: 0, error: error.message };
     }
-    return { data: (data || []) as RegisteredUser[], totalCount: count || 0, error: null };
+    const rows = (data || []) as Array<RegisteredUser & { total_count: number }>;
+    return {
+      data: rows.map(({ total_count: _total, ...user }) => user as RegisteredUser),
+      totalCount: rows.length ? Number(rows[0].total_count) : 0,
+      error: null
+    };
   } catch (e: any) {
     return { data: [], totalCount: 0, error: e.message || 'Database query error.' };
   }
 }
 
 /**
- * Summary numbers for the Registered Users tab (3 lightweight count queries).
+ * Summary numbers for the Registered Users tab.
  */
-export async function getUserStats(): Promise<{ total: number; admins: number; newThisWeek: number }> {
-  if (!supabase) return { total: 0, admins: 0, newThisWeek: 0 };
+export async function getUserStats(): Promise<{ total: number; admins: number; newThisWeek: number; unverified: number }> {
+  const empty = { total: 0, admins: 0, newThisWeek: 0, unverified: 0 };
+  if (!supabase) return empty;
 
-  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-  const [all, admins, recent] = await Promise.all([
-    supabase.from('profiles').select('id', { count: 'exact', head: true }),
-    supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'admin'),
-    supabase.from('profiles').select('id', { count: 'exact', head: true }).gte('created_at', weekAgo)
-  ]);
-
+  const { data, error } = await supabase.rpc('admin_user_stats');
+  if (error || !data || !data[0]) return empty;
+  const row = data[0];
   return {
-    total: all.count || 0,
-    admins: admins.count || 0,
-    newThisWeek: recent.count || 0
+    total: Number(row.total_users) || 0,
+    admins: Number(row.admins) || 0,
+    newThisWeek: Number(row.new_this_week) || 0,
+    unverified: Number(row.unverified) || 0
   };
+}
+
+/** Admin: manually verify a user's email (for people whose verification mail never arrives). */
+export async function verifyUserEmailAsAdmin(userId: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Database not connected. Please configure Supabase credentials.' };
+  const { error } = await supabase.rpc('admin_verify_user_email', { p_user_id: userId });
+  return { error: error ? error.message : null };
+}
+
+// ==========================================
+// EMAIL VERIFICATION + PASSWORD RESET BY EMAIL LINK
+// ==========================================
+
+/** Seconds the user still has to wait before another email of this kind ('verify' = 1 hour, 'reset' = 10 minutes). */
+async function getEmailCooldown(email: string, kind: 'verify' | 'reset'): Promise<number> {
+  if (!supabase) return 0;
+  try {
+    const { data, error } = await supabase.rpc('email_send_cooldown', {
+      p_email: email.trim().toLowerCase(),
+      p_kind: kind
+    });
+    if (error) return 0; // if the SQL patch is not installed yet, do not block users
+    return Number(data) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+const waitText = (seconds: number): string => {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes >= 60 ? '1 hour' : `${minutes} min`;
+};
+
+const verificationCooldownMessage = (email: string, seconds: number): string =>
+  `A verification email was already sent to ${email}. Please check your Inbox and Spam folder. ` +
+  `You can request a new one in ${waitText(seconds)}. Still nothing? Ask your admin to verify your account.`;
+
+const friendlyEmailError = (message: string): string => {
+  if (/rate limit|seconds|too many/i.test(message)) {
+    return 'Please wait a minute before requesting another email.';
+  }
+  return message;
+};
+
+/** Sends the "verify your email" link again (new registrations only). */
+export async function resendVerificationEmail(email: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Database not connected. Please configure Supabase credentials.' };
+  try {
+    const wait = await getEmailCooldown(email, 'verify');
+    if (wait > 0) return { error: verificationCooldownMessage(email.trim().toLowerCase(), wait) };
+
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: email.trim().toLowerCase(),
+      options: { emailRedirectTo: window.location.origin }
+    });
+    if (error) return { error: friendlyEmailError(error.message) };
+    return { error: null };
+  } catch (e: any) {
+    return { error: e.message || 'Could not send the email. Please try again.' };
+  }
+}
+
+export type PasswordResetEmailStatus = 'sent' | 'not_found' | 'unverified' | 'cooldown';
+
+/**
+ * "Forgot password?" step 1.
+ * The reset email is sent ONLY when Employee ID + email match a verified account in our database,
+ * and only if no reset email was sent in the last 10 minutes ('cooldown').
+ * 'not_found'  -> no such account (user should register first)
+ * 'unverified' -> account exists but the email was never verified
+ */
+export async function requestPasswordResetEmail(
+  employeeId: string,
+  email: string
+): Promise<{ status: PasswordResetEmailStatus | null; error: string | null; waitSeconds?: number }> {
+  if (!supabase) {
+    return { status: null, error: 'Database not connected. Please configure Supabase credentials.' };
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  try {
+    const { data, error } = await supabase.rpc('check_password_reset_eligibility', {
+      p_employee_id: employeeId.trim(),
+      p_email: cleanEmail
+    });
+    if (error) return { status: null, error: error.message };
+
+    const check = String(data);
+    if (check === 'not_found') return { status: 'not_found', error: null };
+    if (check === 'unverified') return { status: 'unverified', error: null };
+    if (check !== 'ok') {
+      return {
+        status: null,
+        error: 'Unexpected response. Please run the latest SQL (email_verification_patch.sql) in Supabase.'
+      };
+    }
+
+    // a reset email was sent a few minutes ago: do not send another one yet
+    const wait = await getEmailCooldown(cleanEmail, 'reset');
+    if (wait > 0) return { status: 'cooldown', error: null, waitSeconds: wait };
+
+    const { error: mailErr } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: window.location.origin
+    });
+    if (mailErr) return { status: null, error: friendlyEmailError(mailErr.message) };
+    return { status: 'sent', error: null };
+  } catch (e: any) {
+    return { status: null, error: e.message || 'Could not send the email. Please try again.' };
+  }
+}
+
+/** "Forgot password?" step 2: the user opened the email link and chose a new password. */
+export async function updatePasswordAfterRecovery(newPassword: string): Promise<{ error: string | null }> {
+  if (!supabase) return { error: 'Database not connected. Please configure Supabase credentials.' };
+  try {
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) return { error: error.message };
+    return { error: null };
+  } catch (e: any) {
+    return { error: e.message || 'Could not update the password. Please try again.' };
+  }
 }
 
 // ==========================================
@@ -1207,12 +1391,27 @@ GRANT EXECUTE ON FUNCTION public.approve_cab_requests(BIGINT[]), public.reject_c
 -- ==============================================================
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
+DECLARE
+  v_emp TEXT := NULLIF(TRIM(NEW.raw_user_meta_data->>'employee_id'), '');
 BEGIN
+  IF v_emp IS NOT NULL THEN
+    BEGIN
+      DELETE FROM auth.users u
+       USING public.profiles p
+       WHERE p.id = u.id
+         AND p.employee_id = v_emp
+         AND u.email_confirmed_at IS NULL
+         AND u.id <> NEW.id;
+    EXCEPTION WHEN OTHERS THEN
+      NULL; -- never block a sign-up because of the cleanup
+    END;
+  END IF;
+
   INSERT INTO public.profiles (id, personal_email, employee_id, role, full_name)
   VALUES (
     NEW.id,
     NEW.email,
-    NULLIF(TRIM(NEW.raw_user_meta_data->>'employee_id'), ''),
+    v_emp,
     'employee',
     COALESCE(NEW.raw_user_meta_data->>'full_name', '')
   )
@@ -1301,10 +1500,10 @@ BEGIN
     RAISE EXCEPTION 'Please enter a valid 8-digit Employee ID and email.';
   END IF;
 
-  -- anti-spam: max 10 attempts per hour per IP (counts every attempt, found or not)
+  -- anti-spam: max 30 attempts per hour per IP (counts every attempt, found or not; many employees can share one office IP)
   SELECT count(*) INTO v_count FROM public.password_reset_attempts
    WHERE ip = v_ip AND created_at > now() - interval '1 hour';
-  IF v_count >= 10 THEN
+  IF v_count >= 30 THEN
     RAISE EXCEPTION 'Too many attempts. Please try again later.';
   END IF;
   INSERT INTO public.password_reset_attempts (ip) VALUES (v_ip);
@@ -1336,10 +1535,167 @@ REVOKE ALL ON FUNCTION public.request_password_reset(TEXT, TEXT) FROM PUBLIC, an
 GRANT EXECUTE ON FUNCTION public.request_password_reset(TEXT, TEXT) TO anon, authenticated;
 
 -- ==============================================================
+-- 7. EMAIL VERIFICATION + PASSWORD RESET BY EMAIL LINK
+-- New sign-ups verify their email (Supabase "Confirm email" = ON). Before a reset email
+-- is sent, Employee ID + email must match a VERIFIED account.
+-- ==============================================================
+-- "Forgot password?" pre-check (works before login).
+--    Returns 'ok'         -> Employee ID + email match a verified account (the app then sends the reset email)
+--            'unverified' -> account exists but its email was never verified
+--            'not_found'  -> no account with this Employee ID + email
+DROP FUNCTION IF EXISTS public.check_password_reset_eligibility(TEXT, TEXT);
+CREATE FUNCTION public.check_password_reset_eligibility(p_employee_id TEXT, p_email TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_emp      TEXT := trim(coalesce(p_employee_id, ''));
+  v_email    TEXT := lower(trim(coalesce(p_email, '')));
+  v_ip       TEXT := coalesce(current_setting('request.headers', true)::json->>'x-forwarded-for', 'unknown');
+  v_count    INT;
+  v_verified BOOLEAN;
+BEGIN
+  IF v_emp !~ '^[0-9]{8}$' OR v_email !~ '^[^@[:space:]]+@[^@[:space:]]+$' THEN
+    RAISE EXCEPTION 'Please enter a valid 8-digit Employee ID and email.';
+  END IF;
+
+  -- anti-spam: max 30 attempts per hour per IP (many employees can share one office IP)
+  SELECT count(*) INTO v_count FROM public.password_reset_attempts
+   WHERE ip = v_ip AND created_at > now() - interval '1 hour';
+  IF v_count >= 30 THEN
+    RAISE EXCEPTION 'Too many attempts. Please try again later.';
+  END IF;
+  INSERT INTO public.password_reset_attempts (ip) VALUES (v_ip);
+  IF random() < 0.02 THEN
+    DELETE FROM public.password_reset_attempts WHERE created_at < now() - interval '1 day';
+  END IF;
+
+  SELECT (u.email_confirmed_at IS NOT NULL) INTO v_verified
+    FROM public.profiles p
+    JOIN auth.users u ON u.id = p.id
+   WHERE p.employee_id = v_emp AND lower(p.personal_email) = v_email;
+
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  IF NOT v_verified THEN RETURN 'unverified'; END IF;
+  RETURN 'ok';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.check_password_reset_eligibility(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_password_reset_eligibility(TEXT, TEXT) TO anon, authenticated;
+
+-- ==============================================================
+-- 8. EMAIL COOLDOWN + ADMIN USER TOOLS
+-- ==============================================================
+-- Seconds the user still has to wait before another email of this kind may be sent.
+--   'verify' -> verification mail: 1 hour since the last one (only while the email is unverified)
+--   'reset'  -> password reset mail: 10 minutes since the last one
+-- Supabase stores the send times itself (auth.users.confirmation_sent_at / recovery_sent_at).
+CREATE OR REPLACE FUNCTION public.email_send_cooldown(p_email TEXT, p_kind TEXT)
+RETURNS INT
+LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public AS $$
+DECLARE
+  v_sent      TIMESTAMP WITH TIME ZONE;
+  v_confirmed TIMESTAMP WITH TIME ZONE;
+  v_window    INTERVAL;
+  v_left      INT;
+BEGIN
+  IF p_kind = 'verify' THEN
+    v_window := interval '1 hour';
+    SELECT u.confirmation_sent_at, u.email_confirmed_at INTO v_sent, v_confirmed
+      FROM auth.users u WHERE lower(u.email) = lower(trim(coalesce(p_email, ''))) LIMIT 1;
+    IF NOT FOUND OR v_confirmed IS NOT NULL THEN RETURN 0; END IF;
+  ELSIF p_kind = 'reset' THEN
+    v_window := interval '10 minutes';
+    SELECT u.recovery_sent_at INTO v_sent
+      FROM auth.users u WHERE lower(u.email) = lower(trim(coalesce(p_email, ''))) LIMIT 1;
+    IF NOT FOUND THEN RETURN 0; END IF;
+  ELSE
+    RETURN 0;
+  END IF;
+
+  IF v_sent IS NULL THEN RETURN 0; END IF;
+  v_left := ceil(extract(epoch FROM (v_sent + v_window - now())))::INT;
+  RETURN greatest(v_left, 0);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.email_send_cooldown(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.email_send_cooldown(TEXT, TEXT) TO anon, authenticated;
+
+-- Admin: user list with email-verified flag (search by Employee ID or email, paginated)
+DROP FUNCTION IF EXISTS public.admin_list_users(INT, INT, TEXT);
+CREATE FUNCTION public.admin_list_users(p_page INT, p_page_size INT, p_search TEXT)
+RETURNS TABLE (
+  id UUID, personal_email TEXT, employee_id TEXT, role TEXT,
+  created_at TIMESTAMP WITH TIME ZONE, email_verified BOOLEAN, total_count BIGINT
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_search TEXT := lower(trim(coalesce(p_search, '')));
+  v_size   INT  := greatest(coalesce(p_page_size, 10), 1);
+  v_page   INT  := greatest(coalesce(p_page, 1), 1);
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Only admins can view users';
+  END IF;
+  RETURN QUERY
+    SELECT p.id, p.personal_email, p.employee_id, p.role, p.created_at,
+           (u.email_confirmed_at IS NOT NULL), count(*) OVER ()
+      FROM public.profiles p
+      LEFT JOIN auth.users u ON u.id = p.id
+     WHERE v_search = ''
+        OR position(v_search IN lower(coalesce(p.employee_id, ''))) > 0
+        OR position(v_search IN lower(coalesce(p.personal_email, ''))) > 0
+     ORDER BY p.created_at DESC
+     LIMIT v_size OFFSET (v_page - 1) * v_size;
+END;
+$$;
+
+DROP FUNCTION IF EXISTS public.admin_user_stats();
+CREATE FUNCTION public.admin_user_stats()
+RETURNS TABLE (total_users BIGINT, admins BIGINT, new_this_week BIGINT, unverified BIGINT)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Only admins can view users';
+  END IF;
+  RETURN QUERY
+    SELECT count(*),
+           count(*) FILTER (WHERE p.role = 'admin'),
+           count(*) FILTER (WHERE p.created_at > now() - interval '7 days'),
+           count(*) FILTER (WHERE u.email_confirmed_at IS NULL)
+      FROM public.profiles p
+      LEFT JOIN auth.users u ON u.id = p.id;
+END;
+$$;
+
+-- Admin: manually verify a user's email (for people whose verification mail never arrives)
+CREATE OR REPLACE FUNCTION public.admin_verify_user_email(p_user_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Only admins can verify users';
+  END IF;
+  UPDATE auth.users SET email_confirmed_at = now()
+   WHERE id = p_user_id AND email_confirmed_at IS NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'User not found or already verified';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_list_users(INT, INT, TEXT), public.admin_user_stats(),
+  public.admin_verify_user_email(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_list_users(INT, INT, TEXT), public.admin_user_stats(),
+  public.admin_verify_user_email(UUID) TO authenticated;
+
+-- ==============================================================
 -- SUPABASE DASHBOARD CONFIGURATION RECOMMENDATIONS:
--- 1. Immediate Direct Sign In (Skip email confirmation links):
---    Go to: Supabase Dashboard -> Authentication -> Providers -> Email
---    Toggle OFF "Confirm email".
+-- 1. Email verification for NEW sign-ups:
+--    Authentication -> Sign In / Providers -> Email -> turn ON "Confirm email".
+--    Existing users must be marked verified first: run email_verification_patch.sql (step 0).
+--    Emails are sent through Resend SMTP (Authentication -> Emails -> SMTP Settings).
 -- 2. To promote a user to Fleet Admin (use the UUID from Authentication -> Users, never employee_id):
 --    UPDATE public.profiles SET role = 'admin' WHERE id = '<your-user-uuid>';
 -- ==============================================================

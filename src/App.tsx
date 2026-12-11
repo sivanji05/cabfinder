@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { UserProfile, FinalCab, ToastMessage } from './types';
-import { fetchCurrentUser, signOutUser, supabase, pingSupabaseKeepAlive, isRealSupabaseConnected, isRegistrationInProgress } from './services/supabase';
+import { fetchCurrentUser, signOutUser, supabase, pingSupabaseKeepAlive, isRealSupabaseConnected, isRegistrationInProgress, AUTH_LINK } from './services/supabase';
 import { Navbar, MobileBottomNav } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
 import { ToastContainer } from './components/common/Toast';
 import { SupabaseConfigModal } from './components/common/SupabaseConfigModal';
 import { AuthPage } from './components/auth/AuthPage';
+import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
 import { SearchDashboard } from './components/employee/SearchDashboard';
 import { CabRequestModal } from './components/employee/CabRequestModal';
 import { ReportWrongModal } from './components/employee/ReportWrongModal';
@@ -17,6 +18,30 @@ export default function App() {
   const [currentView, setCurrentView] = useState<'search' | 'admin'>('search');
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Email links: 'recovery' = reset-password link, 'verified' = verify-email link,
+  // 'checking' = opened from an email link whose type is not in the URL (e.g. ?code=...); decided a moment later.
+  type LinkFlow = 'recovery' | 'verified' | 'checking' | null;
+  const initialFlow: LinkFlow =
+    AUTH_LINK.type === 'recovery'
+      ? 'recovery'
+      : AUTH_LINK.type === 'signup'
+        ? 'verified'
+        : AUTH_LINK.hasAuthParams
+          ? 'checking'
+          : null;
+  const verifiedHandledRef = useRef(false);
+  const [linkFlow, setLinkFlow] = useState<LinkFlow>(initialFlow);
+  const linkFlowRef = useRef<LinkFlow>(initialFlow);
+  const [authNotice, setAuthNotice] = useState<{ title: string; text: string } | null>(null);
+  const [authLinkError, setAuthLinkError] = useState<string | null>(
+    AUTH_LINK.error ? `${AUTH_LINK.error} Use "Forgot password?" or "Resend verification email" to get a new link.` : null
+  );
+
+  const finishLinkFlow = () => {
+    linkFlowRef.current = null;
+    setLinkFlow(null);
+  };
 
   // Modals
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
@@ -37,6 +62,8 @@ export default function App() {
 
   // Auth Success Handler (Role-based auto routing)
   const handleAuthSuccess = (profile: UserProfile) => {
+    setAuthNotice(null);
+    setAuthLinkError(null);
     setCurrentUser(profile);
     if (profile.role === 'admin') {
       setCurrentView('admin');
@@ -53,8 +80,31 @@ export default function App() {
       return;
     }
 
+    const startFlow = linkFlowRef.current;
+
     fetchCurrentUser()
-      .then(profile => {
+      .then(async profile => {
+        let flow = startFlow;
+
+        if (flow === 'checking') {
+          // Link type unknown: give a PASSWORD_RECOVERY event a moment to arrive.
+          // If it does not, this was an email-verification link.
+          await new Promise(resolve => setTimeout(resolve, 900));
+          flow = linkFlowRef.current === 'recovery' ? 'recovery' : 'verified';
+        }
+
+        if (flow === 'verified') {
+          // Email verified: do not keep the session, send the user to Sign In
+          if (!verifiedHandledRef.current) {
+            verifiedHandledRef.current = true;
+            await signOutUser();
+            setAuthNotice({ title: 'Email verified', text: 'Your email is verified. Please sign in to continue.' });
+          }
+          if (linkFlowRef.current !== 'recovery') finishLinkFlow();
+          return;
+        }
+        if (flow === 'recovery') return; // the "set new password" screen takes over
+
         if (profile) {
           handleAuthSuccess(profile);
         }
@@ -64,8 +114,15 @@ export default function App() {
       });
 
     const { data: authListener } = client.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        // Reset-password link opened (works for every link format): show the "set new password" screen
+        linkFlowRef.current = 'recovery';
+        setLinkFlow('recovery');
+        return;
+      }
       if (isRegistrationInProgress()) return; // don't auto-login right after registering
       if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user) {
+        if (linkFlowRef.current) return; // an email link is being handled separately
         const { data: profileData } = await client
           .from('profiles')
           .select('*')
@@ -137,11 +194,44 @@ export default function App() {
     );
   }
 
+  // Reset-password link opened: show the "set new password" screen
+  if (linkFlow === 'recovery') {
+    return (
+      <div className="min-h-[100dvh] bg-slate-50 text-slate-900 flex flex-col justify-between">
+        <ResetPasswordPage
+          onFinished={notice => {
+            setAuthNotice(notice);
+            setAuthLinkError(null);
+            setCurrentUser(null);
+            finishLinkFlow();
+          }}
+          onBack={errorText => {
+            setAuthNotice(null);
+            setAuthLinkError(errorText);
+            setCurrentUser(null);
+            finishLinkFlow();
+          }}
+        />
+        <Footer />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    );
+  }
+
   // If user is not authenticated, show Auth Page
   if (!currentUser) {
     return (
       <div className="min-h-[100dvh] bg-slate-50 text-slate-900 flex flex-col justify-between">
-        <AuthPage onAuthSuccess={handleAuthSuccess} onShowToast={showToast} />
+        <AuthPage
+          onAuthSuccess={handleAuthSuccess}
+          onShowToast={showToast}
+          initialNotice={authNotice ?? undefined}
+          initialError={authLinkError ?? undefined}
+          onNoticeDismissed={() => {
+            setAuthNotice(null);
+            setAuthLinkError(null);
+          }}
+        />
         <Footer />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </div>

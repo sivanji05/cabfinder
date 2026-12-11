@@ -62,6 +62,13 @@ Deno.serve(async (req) => {
       password,
     });
 
+    if (authError && /email not confirmed/i.test(authError.message)) {
+      return new Response(
+        JSON.stringify({ error: 'email_not_confirmed' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     if (authError || !authData.session) {
       return new Response(
         JSON.stringify({ error: 'Invalid Employee ID or password.' }),
