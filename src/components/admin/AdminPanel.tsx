@@ -26,6 +26,7 @@ import {
   addDirectFinalCab,
   getRegisteredUsers,
   getUserStats,
+  verifyUserEmailAsAdmin,
   getResetPendingCount
 } from '../../services/supabase';
 import { PasswordResetTab } from './PasswordResetTab';
@@ -62,7 +63,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
   const [usersPage, setUsersPage] = useState(1);
   const [usersSearch, setUsersSearch] = useState('');
   const [loadingUsers, setLoadingUsers] = useState(false);
-  const [userStats, setUserStats] = useState({ total: 0, admins: 0, newThisWeek: 0 });
+  const [userStats, setUserStats] = useState({ total: 0, admins: 0, newThisWeek: 0, unverified: 0 });
+  const [verifyTarget, setVerifyTarget] = useState<RegisteredUser | null>(null);
+  const [verifying, setVerifying] = useState(false);
 
   // Direct Add Modal in Fleet tab
   const [showDirectAdd, setShowDirectAdd] = useState(false);
@@ -130,6 +133,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
     } catch {
       // stats are optional; ignore
     }
+  };
+
+  const handleVerifyUser = async () => {
+    if (!verifyTarget) return;
+    setVerifying(true);
+    const { error } = await verifyUserEmailAsAdmin(verifyTarget.id);
+    setVerifying(false);
+    if (error) {
+      onShowToast(error, 'error');
+      return;
+    }
+    onShowToast(`Email verified for Employee ${verifyTarget.employee_id || ''}. They can sign in now.`, 'success');
+    setVerifyTarget(null);
+    loadUsers(usersPage, usersSearch);
+    loadUserStats();
   };
 
   // Users tab: loads when opened, on page change, and (debounced 300ms) while typing in search
@@ -944,11 +962,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
       {activeTab === 'users' && (
         <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
           {/* Summary cards */}
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-3 p-3.5 sm:p-5 border-b border-slate-100">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 p-3.5 sm:p-5 border-b border-slate-100">
             {[
               { label: 'Total users', value: userStats.total },
               { label: 'Admins', value: userStats.admins },
-              { label: 'New this week', value: userStats.newThisWeek }
+              { label: 'New this week', value: userStats.newThisWeek },
+              { label: 'Not verified', value: userStats.unverified }
             ].map(card => (
               <div key={card.label} className="rounded-xl bg-slate-50 px-3 py-2.5 sm:px-4 sm:py-3">
                 <p className="text-[11px] sm:text-xs text-slate-500">{card.label}</p>
@@ -992,7 +1011,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
                       <th className="px-5 py-3 font-semibold">Employee ID</th>
                       <th className="px-3 py-3 font-semibold">Email</th>
                       <th className="px-3 py-3 font-semibold">Role</th>
+                      <th className="px-3 py-3 font-semibold">Email status</th>
                       <th className="px-5 py-3 font-semibold">Registered</th>
+                      <th className="px-5 py-3 font-semibold text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1009,8 +1030,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
                             {u.role === 'admin' ? 'Admin' : 'Employee'}
                           </span>
                         </td>
+                        <td className="px-3 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                              u.email_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {u.email_verified ? 'Verified' : 'Not verified'}
+                          </span>
+                        </td>
                         <td className="px-5 py-3 text-slate-500 tabular-nums">
                           {new Date(u.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          {!u.email_verified && (
+                            <button
+                              type="button"
+                              onClick={() => setVerifyTarget(u)}
+                              className="min-h-[36px] px-3 text-xs font-semibold text-emerald-700 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
+                            >
+                              Verify email
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1029,13 +1070,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
                         {new Date(u.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
                       </p>
                     </div>
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                        u.role === 'admin' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {u.role === 'admin' ? 'Admin' : 'Employee'}
-                    </span>
+                    <div className="shrink-0 flex flex-col items-end gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                          u.role === 'admin' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {u.role === 'admin' ? 'Admin' : 'Employee'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                          u.email_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {u.email_verified ? 'Verified' : 'Not verified'}
+                      </span>
+                      {!u.email_verified && (
+                        <button
+                          type="button"
+                          onClick={() => setVerifyTarget(u)}
+                          className="min-h-[36px] px-3 text-xs font-semibold text-emerald-700 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
+                        >
+                          Verify email
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1073,6 +1132,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onShowToast }) => {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Confirm: manually verify a user's email */}
+      {verifyTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+          onClick={() => !verifying && setVerifyTarget(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-2xl shadow-xl border border-slate-200 p-5"
+            onClick={e => e.stopPropagation()}
+          >
+            <h4 className="text-sm font-bold text-slate-900">Verify this email manually?</h4>
+            <p className="text-xs text-slate-600 leading-relaxed mt-2">
+              Employee ID <span className="font-mono font-semibold">{verifyTarget.employee_id || '—'}</span>
+              <br />
+              <span className="break-all">{verifyTarget.personal_email}</span>
+            </p>
+            <p className="text-xs text-slate-600 leading-relaxed mt-3">
+              Do this only after you have confirmed that this person is really that employee and owns this email. They
+              will be able to sign in immediately.
+            </p>
+            <div className="flex gap-2.5 mt-5">
+              <button
+                type="button"
+                disabled={verifying}
+                onClick={() => setVerifyTarget(null)}
+                className="flex-1 min-h-[44px] text-sm font-semibold text-slate-700 border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={verifying}
+                onClick={handleVerifyUser}
+                className="flex-1 min-h-[44px] text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl disabled:opacity-50"
+              >
+                {verifying ? 'Verifying...' : 'Verify email'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

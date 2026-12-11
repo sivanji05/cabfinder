@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { Lock, Mail, ArrowRight, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import {
   signInDirect,
-  signUpDirect
+  signUpDirect,
+  resendVerificationEmail
 } from '../../services/supabase';
 import { UserProfile } from '../../types';
 import { CabFinderLogo } from '../common/CabFinderLogo';
@@ -12,9 +13,13 @@ import { ForgotPasswordModal } from './ForgotPasswordModal';
 interface AuthPageProps {
   onAuthSuccess: (profile: UserProfile, needsEmployeeId?: boolean) => void;
   onShowToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+  /** Green notice shown on the Sign In screen (e.g. after verifying email / changing password). */
+  initialNotice?: { title: string; text: string };
+  /** Error shown on the Sign In screen (e.g. expired email link). */
+  initialError?: string;
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }) => {
+export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast, initialNotice, initialError }) => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -22,8 +27,22 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
   const [showForgot, setShowForgot] = useState(false);
   const [employeeId, setEmployeeId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [registeredNotice, setRegisteredNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState(initialError ?? '');
+  const [registeredNotice, setRegisteredNotice] = useState(initialNotice?.text ?? '');
+  const [noticeTitle, setNoticeTitle] = useState(initialNotice?.title ?? 'Registration Complete!');
+  const [verifyEmail, setVerifyEmail] = useState(''); // set when the user must verify this email
+  const [resending, setResending] = useState(false);
+
+  const handleResend = async () => {
+    setResending(true);
+    const { error } = await resendVerificationEmail(verifyEmail);
+    setResending(false);
+    if (error) {
+      onShowToast(error, 'error');
+      return;
+    }
+    onShowToast('Verification email sent. Check your inbox (and Spam folder).', 'success');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,7 +59,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
       }
 
       if (!/^\d{8}$/.test(cleanEmpId)) {
-        setErrorMsg('Employee ID must and should be exactly 8 digits (numbers only, e.g., 10245678).');
+        setErrorMsg('Employee ID must and should be exactly 8 digits (numbers only, e.g., 20400678).');
         return;
       }
 
@@ -65,11 +84,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
           setShowPassword(false);
           setErrorMsg('');
           if (emailConfirmationRequired) {
+            setNoticeTitle('Verify your email');
+            setVerifyEmail(cleanEmail);
             setRegisteredNotice(
-              `Registration submitted for Employee #${profile.employee_id}! If "Confirm email" is enabled in your Supabase project, check your email to verify before signing in (or disable "Confirm email" in Supabase Auth to sign in immediately).`
+              `We sent a verification link to ${cleanEmail}. Open it to activate Employee #${profile.employee_id}, then sign in. Check your Spam folder too.`
             );
-            onShowToast('Account registered! Please verify email or sign in.', 'info');
+            onShowToast('Verification email sent. Please check your inbox.', 'info');
           } else {
+            setNoticeTitle('Registration Complete!');
+            setVerifyEmail('');
             setRegisteredNotice(
               `Registration successful for Employee #${profile.employee_id}! You can now sign in using your Email or Employee ID (${profile.employee_id}).`
             );
@@ -86,8 +109,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
         if (error) {
           setErrorMsg(error);
           onShowToast(error, 'error');
+          if (/verify your email/i.test(error) && cleanIdentifier.includes('@')) {
+            setVerifyEmail(cleanIdentifier.toLowerCase());
+          }
         } else if (profile) {
           setRegisteredNotice('');
+          setVerifyEmail('');
           onShowToast(`Welcome back, ${profile.employee_id || 'Colleague'}!`, 'success');
           onAuthSuccess(profile);
         }
@@ -135,7 +162,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
               <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs space-y-1 animate-in fade-in">
                 <div className="flex items-center gap-2 font-semibold text-emerald-800">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Registration Complete!</span>
+                  <span>{noticeTitle}</span>
                 </div>
                 <p className="text-emerald-700 leading-relaxed">
                   {registeredNotice}
@@ -147,6 +174,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs leading-relaxed">
                 {errorMsg}
               </div>
+            )}
+
+            {mode === 'login' && verifyEmail && (
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resending}
+                className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline underline-offset-2 disabled:opacity-50"
+              >
+                {resending ? 'Sending...' : `Resend verification email to ${verifyEmail}`}
+              </button>
             )}
 
             <div>
@@ -190,7 +228,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                 <div className="flex items-start gap-1.5 text-[11px] text-slate-500 mt-1.5">
                   <IdBadgeIcon className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                   <span>
-                    Sign in using your <span className="font-semibold text-slate-700">8-digit Employee ID</span> or registered <span className="font-semibold text-slate-700">@gmail.com</span>.
+                    Sign in using your <span className="font-semibold text-slate-700">8-digit Employee ID</span> or registered <span className="font-semibold text-slate-700">Email</span>.
                   </span>
                 </div>
               ) : (
@@ -235,7 +273,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                   />
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1.5">
-                  Must and should be exactly 8 numbers (0-9).
+                  Must and should be exactly 8 numbers.
                 </p>
               </div>
             )}
@@ -319,6 +357,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                 setMode('signup');
                 setErrorMsg('');
                 setRegisteredNotice('');
+                setVerifyEmail('');
                 setEmail('');
                 setEmployeeId('');
                 setPassword('');
@@ -336,6 +375,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onAuthSuccess, onShowToast }
                 setMode(mode === 'login' ? 'signup' : 'login');
                 setErrorMsg('');
                 setRegisteredNotice('');
+                setVerifyEmail('');
                 setEmail('');
                 setEmployeeId('');
                 setPassword('');
